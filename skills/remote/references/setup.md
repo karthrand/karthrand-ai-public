@@ -8,6 +8,8 @@
 - `bootstrap-state.json` 与当前运行时不一致
 - 远程执行前发现认证工具真实不可用
 
+免密主机（`servers.json` 记录带 `passwordless: true`，或用户已说明免密）不依赖密码传递工具，不需要参考本文件。
+
 ## 执行环境判定
 
 `remote` 不做 code agent 探测，只做执行环境判定。唯一判定方法由 `scripts/runtime.sh` 定义，统一收敛为四种执行环境：
@@ -68,6 +70,7 @@ setup 成功后写入：
 
 如命令不存在或帮助/版本输出异常，判定为未完成 setup。
 这一步必须由标准脚本完成，agent 不应手工探测后再裸跑 SSH。
+免密主机不需要 sshpass：`remote.sh` 对免密记录不检查 sshpass，也不更新 bootstrap 状态。
 
 ## 自动 setup
 
@@ -153,3 +156,4 @@ brew install hudochenkov/sshpass/sshpass
 - 端口错误
 - 用户名或密码错误
 - 远程命令本身执行失败
+- 目标主机是免密记录（`passwordless: true`）或用户已说明免密

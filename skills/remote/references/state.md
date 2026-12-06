@@ -94,6 +94,7 @@ Linux/macOS 示例：
       "port": 22,
       "username": "root",
       "password": "secret",
+      "passwordless": false,
       "last_verified_at": "2026-04-09T12:00:00+08:00",
       "last_error": "",
       "updated_at": "2026-04-09T12:00:00+08:00"
@@ -106,8 +107,10 @@ Linux/macOS 示例：
 
 - `server_id` 固定使用 `address:port`
 - 端口默认 `22`
+- `passwordless` 为布尔值：`true` 表示免密主机（由 ssh 自身完成密钥认证），此时 `password` 固定为空串；字段缺省或 `false` 表示密码方式，历史记录无需迁移
 - 文件编码统一为无 BOM UTF-8；读取端需要兼容历史 BOM 文件
 - 用户修改任一服务器信息后，立即更新本地记录
 - 登录失败后，允许把失败信息写入 `last_error`
 - 本 skill 属于内部 skill，允许在宿主本地状态目录明文保存密码
+- 免密记录不保存密码，由密码记录改为免密时旧密码会被清空
 - 凭据内容不得写入仓库或 `.work`

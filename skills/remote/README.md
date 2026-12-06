@@ -3,11 +3,12 @@
 `remote` 是一个面向内部场景的 Linux 服务器远程访问 skill。它在宿主本地状态目录保存：
 
 - `bootstrap-state.json`：当前运行时对应的 setup 与验证状态
-- `servers.json`：服务器地址、端口、用户名、密码与最近一次验证结果
+- `servers.json`：服务器地址、端口、用户名、密码或免密标志与最近一次验证结果
 
 密码传递机制：
 - Windows（`windows-msys`）：`SSH_ASKPASS`（OpenSSH 原生支持，无需额外安装）
 - Linux/macOS/WSL：`sshpass`
+- 免密主机（记录带 `passwordless: true`）：不传密码，直接用 ssh 自身认证（密钥、`~/.ssh/config`），不依赖上面两种机制
 
 ## 目录结构
 
@@ -84,6 +85,7 @@ git bash 入口（推荐，零桥接）：
 bash ./skills/remote/scripts/remote.sh --save "10.0.0.8" --user root --password "secret"
 bash ./skills/remote/scripts/remote.sh "10.0.0.8" "hostname && whoami"
 bash ./skills/remote/scripts/remote.sh --parallel "10.0.0.8" "uptime" "free -h" "df -h"
+bash ./skills/remote/scripts/remote.sh --save "jumper" "hostname" --user ubuntu --passwordless
 ```
 
 PowerShell 入口（`remote.ps1` 内部转发到 `bash -lc remote.sh`）：
@@ -92,6 +94,7 @@ PowerShell 入口（`remote.ps1` 内部转发到 `bash -lc remote.sh`）：
 .\skills\remote\scripts\remote.ps1 -Save -Address "10.0.0.8" -Username root -Password "secret"
 .\skills\remote\scripts\remote.ps1 -Address "10.0.0.8" -Username root -Password "secret" -Command "hostname && whoami"
 .\skills\remote\scripts\remote.ps1 -Parallel -Address "10.0.0.8" -Commands "uptime" "free -h" "df -h"
+.\skills\remote\scripts\remote.ps1 -Save -Address "jumper" -Username ubuntu -Passwordless -Command "hostname"
 ```
 
 兼容旧版透传调用：
@@ -103,6 +106,7 @@ PowerShell 入口（`remote.ps1` 内部转发到 `bash -lc remote.sh`）：
 
 状态文件统一使用无 BOM 的 UTF-8 写入；读取端兼容历史 UTF-8 BOM 文件。
 `windows-msys` 下使用 `SSH_ASKPASS` 机制自动提供密码，保持纯非交互；凭据错误时应直接失败。
+免密主机不传密码，由 ssh 自身完成密钥认证，并加 `BatchMode=yes` 保证认证失败时直接退出、不进入交互。
 
 禁止：
 
@@ -115,6 +119,7 @@ PowerShell 入口（`remote.ps1` 内部转发到 `bash -lc remote.sh`）：
 ./skills/remote/scripts/remote.sh --save "10.0.0.8" --user root --password "secret"
 ./skills/remote/scripts/remote.sh "10.0.0.8" "hostname && whoami"
 ./skills/remote/scripts/remote.sh --parallel "10.0.0.8" "uptime" "free -h" "df -h"
+./skills/remote/scripts/remote.sh --save "jumper" "hostname" --user ubuntu --passwordless
 ```
 
 ## 服务器记录管理
@@ -123,6 +128,12 @@ PowerShell 入口（`remote.ps1` 内部转发到 `bash -lc remote.sh`）：
 
 ```bash
 ./skills/remote/scripts/remote.sh --save "10.0.0.8" --user root --password "secret" --port 22
+```
+
+免密主机（已配置密钥登录）只需地址和用户名，地址用 ssh 配置能命中的别名：
+
+```bash
+./skills/remote/scripts/remote.sh --save "jumper" "hostname" --user ubuntu --passwordless
 ```
 
 查看当前记录：
@@ -137,4 +148,4 @@ PowerShell 入口（`remote.ps1` 内部转发到 `bash -lc remote.sh`）：
 - 默认不做批量改动、重启、删除、停服务
 - 诊断类任务首轮不应先用 `grep/head/tail` 过滤
 - 多维采集优先并行执行
-- 认证失败时只能先报告"远端拒绝了密码认证"，不能直接归因为密码特殊字符或兼容性问题
+- 认证失败时只能先报告"远端拒绝了密码认证"，免密主机则报告"本机密钥认证被拒绝"，不能直接归因为密码特殊字符或兼容性问题

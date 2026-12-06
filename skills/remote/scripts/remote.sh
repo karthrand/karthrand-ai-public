@@ -20,7 +20,9 @@ usage() {
   cat <<'EOF'
 用法：
   remote.sh --save "<address>" --user "<username>" --password "<password>" [--port 22]
+  remote.sh --save "<address>" --user "<username>" --passwordless [--port 22]
   remote.sh --save "<address>" "<command>" --user "<username>" --password "<password>" [--port 22]
+  remote.sh --save "<address>" "<command>" --user "<username>" --passwordless [--port 22]
   remote.sh --show "[<address>]" [--port 22]
   remote.sh "<address>" "<command>"
   remote.sh --parallel "<address>" "<cmd1>" "<cmd2>" ...
@@ -388,6 +390,8 @@ save_server_record() {
   local password="$4"
   local last_error="${5:-}"
   local last_verified_at="${6:-}"
+  # 不设默认值：漏传时让 set -u 直接报错，避免免密标志被悄悄写成 false
+  local passwordless="$7"
 
   STATE_DIR="$(state_dir)" \
   SERVERS_STATE_FILE="$(servers_state_file)" \
@@ -395,6 +399,7 @@ save_server_record() {
   PORT="$port" \
   USERNAME="$username" \
   PASSWORD="$password" \
+  PASSWORDLESS="$passwordless" \
   LAST_ERROR="$last_error" \
   LAST_VERIFIED_AT="$last_verified_at" \
   "$PYTHON_BIN" - <<'PY'
@@ -425,6 +430,7 @@ record = {
     "port": port,
     "username": os.environ["USERNAME"],
     "password": os.environ["PASSWORD"],
+    "passwordless": os.environ["PASSWORDLESS"] == "true",
     "last_verified_at": last_verified_at,
     "last_error": os.environ["LAST_ERROR"],
     "updated_at": now,
@@ -531,7 +537,11 @@ import os
 
 record = json.loads(os.environ["RECORD_JSON"])
 value = record.get(os.environ["FIELD_NAME"], "")
-print("" if value is None else value)
+# 布尔值输出成小写，便于 shell 用字符串比较（与 read_bootstrap_field 一致）
+if isinstance(value, bool):
+    print(str(value).lower())
+else:
+    print("" if value is None else value)
 PY
 }
 
@@ -552,14 +562,27 @@ build_connection_context() {
   fi
 
   local password="${REMOTE_SSH_PASSWORD:-}"
+  local passwordless="${CLI_PASSWORDLESS:-false}"
 
   if load_server_record "$address" "$port"; then
     [ -n "$user" ] || user="$(read_field username)"
     [ -n "$password" ] || password="$(read_field password)"
+    # 命令行没有显式给出认证方式（--passwordless 或 --password）时，沿用记录里的免密标志
+    if [ "$passwordless" != "true" ] && [ -z "$password" ]; then
+      passwordless="$(read_field passwordless)"
+    fi
   fi
 
-  if [ -z "$user" ] || [ -z "$password" ]; then
-    log "未找到 ${address}:${port} 的完整服务器记录，请先提供地址、用户名和密码并执行 --save。"
+  local auth_ready="true"
+  if [ "$passwordless" = "true" ]; then
+    # 免密主机不使用、不保存密码（存量密码记录改免密时，旧密码也不能留下）
+    password=""
+  elif [ -z "$password" ]; then
+    auth_ready="false"
+  fi
+
+  if [ -z "$user" ] || [ "$auth_ready" != "true" ]; then
+    log "未找到 ${address}:${port} 的完整服务器记录，请先提供地址、用户名和密码并执行 --save（免密主机改用 --passwordless）。"
     exit 20
   fi
 
@@ -567,6 +590,7 @@ build_connection_context() {
   CONNECTION_PORT="$port"
   CONNECTION_USER="$user"
   CONNECTION_PASSWORD="$password"
+  CONNECTION_PASSWORDLESS="$passwordless"
   CONNECTION_TARGET="${user}@${address}"
 }
 
@@ -575,13 +599,21 @@ ssh_common_args() {
     "-o" "ConnectTimeout=10" \
     "-o" "ServerAliveInterval=30" \
     "-o" "ServerAliveCountMax=3" \
-    "-o" "NumberOfPasswordPrompts=1" \
-    "-o" "PreferredAuthentications=password,keyboard-interactive" \
-    "-o" "PubkeyAuthentication=no" \
     "-o" "StrictHostKeyChecking=no" \
     "-o" "UserKnownHostsFile=/dev/null" \
     "-o" "LogLevel=ERROR" \
     "-p" "$CONNECTION_PORT"
+
+  if [ "$CONNECTION_PASSWORDLESS" = "true" ]; then
+    # 免密主机交给 ssh 自身认证（~/.ssh/config、密钥）。
+    # BatchMode 保证认证失败时直接退出，不会停在密码提示上。
+    printf '%s\n' "-o" "BatchMode=yes"
+  else
+    printf '%s\n' \
+      "-o" "NumberOfPasswordPrompts=1" \
+      "-o" "PreferredAuthentications=password,keyboard-interactive" \
+      "-o" "PubkeyAuthentication=no"
+  fi
 }
 
 append_client_diagnostics() {
@@ -594,7 +626,9 @@ append_client_diagnostics() {
   {
     printf 'Client diagnostics:\n'
     printf 'runtime_type=%s\n' "$(current_runtime_type)"
-    if [ "$(current_runtime_type)" = "windows-msys" ]; then
+    if [ "$CONNECTION_PASSWORDLESS" = "true" ]; then
+      printf 'auth_mechanism=ssh\n'
+    elif [ "$(current_runtime_type)" = "windows-msys" ]; then
       printf 'auth_mechanism=ssh_askpass\n'
     else
       printf 'sshpass_path=%s\n' "$(current_sshpass_path)"
@@ -636,7 +670,9 @@ run_remote_command() {
   done < <(ssh_common_args)
 
   append_client_diagnostics "$stderr_file"
-  if [ "$(current_runtime_type)" = "windows-msys" ]; then
+  if [ "$CONNECTION_PASSWORDLESS" = "true" ]; then
+    printf '%s\n' "$command_text" | ssh "${ssh_args[@]}" "$CONNECTION_TARGET" 'bash -s' >"$stdout_file" 2>>"$stderr_file"
+  elif [ "$(current_runtime_type)" = "windows-msys" ]; then
     printf '%s\n' "$command_text" | run_with_askpass ssh "${ssh_args[@]}" "$CONNECTION_TARGET" 'bash -s' >"$stdout_file" 2>>"$stderr_file"
   else
     printf '%s\n' "$command_text" | run_noninteractive_sshpass -p "$CONNECTION_PASSWORD" ssh "${ssh_args[@]}" "$CONNECTION_TARGET" 'bash -s' >"$stdout_file" 2>>"$stderr_file"
@@ -644,6 +680,11 @@ run_remote_command() {
 }
 
 update_bootstrap_verified_at() {
+  # 免密连接没有用到密码传递工具，不能据此更新 sshpass / SSH_ASKPASS 的验证状态
+  if [ "$CONNECTION_PASSWORDLESS" = "true" ]; then
+    return 0
+  fi
+
   if [ "$(current_runtime_type)" = "windows-msys" ]; then
     write_bootstrap_state "false" "none" "false"
     return 0
@@ -669,10 +710,18 @@ render_failure_diagnosis() {
 
   printf 'Diagnosis:\n'
   if printf '%s' "$stderr_text" | grep -qi 'Permission denied'; then
+    if [ "$CONNECTION_PASSWORDLESS" = "true" ]; then
+      printf '结论: 本机密钥认证被拒绝。\n'
+      printf '证据: SSH 返回 Permission denied。\n'
+      printf '推断: 本机没有该地址可用的密钥，常见原因有三种：本机没有对应密钥；密钥配在 ~/.ssh/config 的 Host 别名下而记录地址填的是 IP；密钥带口令且不在 ssh-agent 里。\n'
+      printf '下一步: 向用户核对 ~/.ssh/config 中该主机的 Host/HostName/User/IdentityFile，按用户补充的信息更新记录后再试；不要自行更换用户、端口或别名。\n'
+      return 0
+    fi
+
     printf '结论: 远端拒绝了密码认证。\n'
     printf '证据: SSH 返回 Permission denied。\n'
     printf '推断: 可能是用户名、密码或服务端认证策略问题；不能仅凭当前输出判断为特殊字符转义或 sshpass 兼容性问题。\n'
-    printf '下一步: 先核对账号密码与 SSH 密码登录策略；若需重试，只通过 remote 标准主链再做一次最小验证。\n'
+    printf '下一步: 先核对账号密码与 SSH 密码登录策略；若需重试，只通过 remote 标准主链再做一次最小验证。若该主机实际是密钥登录，向用户确认后改用 --passwordless。\n'
     return 0
   fi
 
@@ -763,12 +812,12 @@ execute_single() {
   render_single_result "$command_text" "$stdout_file" "$stderr_file" "$rc" "$duration"
 
   if [ "$rc" -eq 0 ]; then
-    save_server_record "$CONNECTION_ADDRESS" "$CONNECTION_PORT" "$CONNECTION_USER" "$CONNECTION_PASSWORD" "" "$(now_iso)"
+    save_server_record "$CONNECTION_ADDRESS" "$CONNECTION_PORT" "$CONNECTION_USER" "$CONNECTION_PASSWORD" "" "$(now_iso)" "$CONNECTION_PASSWORDLESS"
     update_bootstrap_verified_at
   else
     local last_error
     last_error="$(cat "$stderr_file" 2>/dev/null || true)"
-    save_server_record "$CONNECTION_ADDRESS" "$CONNECTION_PORT" "$CONNECTION_USER" "$CONNECTION_PASSWORD" "$last_error" ""
+    save_server_record "$CONNECTION_ADDRESS" "$CONNECTION_PORT" "$CONNECTION_USER" "$CONNECTION_PASSWORD" "$last_error" "" "$CONNECTION_PASSWORDLESS"
   fi
 
   rm -rf "$tmp_dir"
@@ -865,10 +914,10 @@ execute_parallel() {
   done
 
   if [ "$final_rc" -eq 0 ]; then
-    save_server_record "$CONNECTION_ADDRESS" "$CONNECTION_PORT" "$CONNECTION_USER" "$CONNECTION_PASSWORD" "" "$(now_iso)"
+    save_server_record "$CONNECTION_ADDRESS" "$CONNECTION_PORT" "$CONNECTION_USER" "$CONNECTION_PASSWORD" "" "$(now_iso)" "$CONNECTION_PASSWORDLESS"
     update_bootstrap_verified_at
   else
-    save_server_record "$CONNECTION_ADDRESS" "$CONNECTION_PORT" "$CONNECTION_USER" "$CONNECTION_PASSWORD" "parallel execution failed" ""
+    save_server_record "$CONNECTION_ADDRESS" "$CONNECTION_PORT" "$CONNECTION_USER" "$CONNECTION_PASSWORD" "parallel execution failed" "" "$CONNECTION_PASSWORDLESS"
   fi
 
   rm -rf "$tmp_dir"
@@ -884,6 +933,7 @@ PYTHON_BIN="$(python_cmd)" || {
 CLI_PORT=""
 CLI_USER=""
 CLI_PASSWORD=""
+CLI_PASSWORDLESS="false"
 POSITIONAL=()
 
 while [ "$#" -gt 0 ]; do
@@ -920,6 +970,10 @@ while [ "$#" -gt 0 ]; do
       CLI_PASSWORD="$2"
       shift 2
       ;;
+    --passwordless)
+      CLI_PASSWORDLESS="true"
+      shift
+      ;;
     --command-base64)
       POSITIONAL+=("$(printf '%s' "$2" | base64 -d)")
       shift 2
@@ -934,6 +988,11 @@ while [ "$#" -gt 0 ]; do
       ;;
   esac
 done
+
+# 免密一律不使用、不保存密码；--password 与 --passwordless 同时给出时按免密处理
+if [ "$CLI_PASSWORDLESS" = "true" ]; then
+  CLI_PASSWORD=""
+fi
 
 case "$ACTION" in
   check)
@@ -966,25 +1025,28 @@ case "$ACTION" in
       log "--save 必须提供用户名。"
       exit 2
     }
-    [ -n "$CLI_PASSWORD" ] || {
-      log "--save 必须提供密码。"
+    if [ -z "$CLI_PASSWORD" ] && [ "$CLI_PASSWORDLESS" != "true" ]; then
+      log "--save 必须提供密码，免密主机请改用 --passwordless。"
       exit 2
-    }
+    fi
     [ -n "$CLI_PORT" ] || CLI_PORT="$DEFAULT_PORT"
 
     if [ "${#POSITIONAL[@]}" -ge 2 ]; then
       # --save 带命令：先执行命令，execute_single 内部会在成功时保存服务器记录
       ensure_ssh_windows
-      ensure_sshpass
       REMOTE_SSH_USER="$CLI_USER" \
       REMOTE_SSH_PASSWORD="$CLI_PASSWORD" \
       REMOTE_SSH_PORT="$CLI_PORT" \
       build_connection_context "${POSITIONAL[0]}"
+      # 免密主机只依赖 ssh 自身认证，不检查 sshpass / bootstrap
+      if [ "$CONNECTION_PASSWORDLESS" != "true" ]; then
+        ensure_sshpass
+      fi
       execute_single "${POSITIONAL[1]}"
       exit $?
     else
       # --save 无命令：仅保存服务器记录
-      save_server_record "$PARSED_ADDRESS" "$CLI_PORT" "$CLI_USER" "$CLI_PASSWORD" "" ""
+      save_server_record "$PARSED_ADDRESS" "$CLI_PORT" "$CLI_USER" "$CLI_PASSWORD" "" "" "$CLI_PASSWORDLESS"
       log "已保存服务器记录：${PARSED_ADDRESS}:${CLI_PORT}"
       exit 0
     fi
@@ -1007,7 +1069,6 @@ case "$ACTION" in
     ;;
   run)
     ensure_ssh_windows
-    ensure_sshpass
     if [ "$PARALLEL" -eq 1 ]; then
       [ "${#POSITIONAL[@]}" -ge 2 ] || {
         usage
@@ -1017,6 +1078,10 @@ case "$ACTION" in
       REMOTE_SSH_PASSWORD="${CLI_PASSWORD:-${REMOTE_SSH_PASSWORD:-}}" \
       REMOTE_SSH_PORT="${CLI_PORT:-${REMOTE_SSH_PORT:-}}" \
       build_connection_context "${POSITIONAL[0]}"
+      # 免密主机只依赖 ssh 自身认证，不检查 sshpass / bootstrap
+      if [ "$CONNECTION_PASSWORDLESS" != "true" ]; then
+        ensure_sshpass
+      fi
       execute_parallel "${POSITIONAL[@]:1}"
       exit $?
     fi
@@ -1029,6 +1094,10 @@ case "$ACTION" in
     REMOTE_SSH_PASSWORD="${CLI_PASSWORD:-${REMOTE_SSH_PASSWORD:-}}" \
     REMOTE_SSH_PORT="${CLI_PORT:-${REMOTE_SSH_PORT:-}}" \
     build_connection_context "${POSITIONAL[0]}"
+    # 免密主机只依赖 ssh 自身认证，不检查 sshpass / bootstrap
+    if [ "$CONNECTION_PASSWORDLESS" != "true" ]; then
+      ensure_sshpass
+    fi
     execute_single "${POSITIONAL[1]}"
     exit $?
     ;;

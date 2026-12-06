@@ -14,12 +14,13 @@ description: 当用户需要远程访问 Linux 服务器、复用本地保存的
 密码传递机制：
 - Windows（`windows-msys`）：使用 `SSH_ASKPASS` 环境变量机制（OpenSSH 原生支持，无需额外安装）
 - Linux/macOS/WSL：使用 `sshpass`
+- 免密主机（记录带 `passwordless: true`）：不传密码，直接用 ssh 自身认证（密钥、`~/.ssh/config`），不依赖上面两种机制
 
 ## 何时使用
 
 - 需要连接 Linux 服务器执行只读查询
 - 需要对同一台服务器并行采集多条命令输出
-- 需要复用之前保存过的服务器地址、端口、用户名和密码
+- 需要复用之前保存过的服务器地址、端口、用户名、密码或免密标志
 - 第一次访问某台服务器，或旧记录登录失败后需要重新确认连接信息
 - 不适用于批量写操作、重启、删文件、改配置等高风险运维动作
 
@@ -35,17 +36,26 @@ description: 当用户需要远程访问 Linux 服务器、复用本地保存的
 1. 通过标准脚本检查 bootstrap 状态（不要直接读取或猜测状态文件路径）：
    - bash 环境：`bash ./skills/remote/scripts/remote.sh --check-bootstrap`
    - pwsh 环境：`powershell -ExecutionPolicy Bypass -File .\skills\remote\scripts\remote.ps1 -CheckBootstrap`
-   退出码 0 表示环境已就绪；退出码非 0 表示需要 setup。
-2. 若退出码非 0，必须读取 `references/setup.md`，并只通过标准脚本完成环境 setup；不要手工探测认证工具或裸跑 SSH。setup 入口同样按第 0 步的两级判定选择（bash 走 `setup.sh`，pwsh 走 `setup.ps1`）。
-3. 再检查 `servers.json` 是否已有目标服务器记录：用 `-Show -Address <目标>` / `--show "<目标>"` 查找特定服务器，或用 `-Show` / `--show`（不带地址）列出所有已保存记录。命中记录时直接复用；未命中记录时，立即向用户询问服务器地址、用户名、密码，端口默认 `22`。
+   退出码 0 表示环境已就绪；退出码非 0 表示需要 setup。bootstrap 只针对密码方式的密码传递工具：目标主机是免密记录（`--show` 显示 `passwordless: true`）或用户已说明免密时，不要求退出码为 0，直接进入第 3 步。
+2. 若退出码非 0 且目标不是免密主机，必须读取 `references/setup.md`，并只通过标准脚本完成环境 setup；不要手工探测认证工具或裸跑 SSH。setup 入口同样按第 0 步的两级判定选择（bash 走 `setup.sh`，pwsh 走 `setup.ps1`）。
+3. 再检查 `servers.json` 是否已有目标服务器记录：用 `-Show -Address <目标>` / `--show "<目标>"` 查找特定服务器，或用 `-Show` / `--show`（不带地址）列出所有已保存记录。命中记录时直接复用；未命中记录时，立即向用户询问服务器地址、用户名、密码（或是否免密），端口默认 `22`。
 4. 标准入口固定如下（按第 0 步两级判定）：
    - bash 环境（含 Windows git bash、Linux、macOS、WSL）：通过 `scripts/remote.sh` 与 `scripts/setup.sh`
    - pwsh 环境（仅 Windows）：通过 `scripts/remote.ps1` 与 `scripts/setup.ps1`
-   - `remote.ps1` 提供命名参数：`-Address`、`-Port`、`-Username`、`-Password`、`-Command`、`-Commands`、`-Save`、`-Show`、`-Parallel`
+   - `remote.ps1` 提供命名参数：`-Address`、`-Port`、`-Username`、`-Password`、`-Passwordless`、`-Command`、`-Commands`、`-Save`、`-Show`、`-Parallel`
 5. 诊断类任务遵循 `references/remote-guidelines.md`：首轮完整采集、优先并行、不提前过滤、不做破坏性动作。
 6. 连接成功后更新 `servers.json`；连接失败时按”结论 / 证据 / 推断 / 下一步”输出，最多只允许一次基于标准主链的最小重试。
-7. 远端返回 `Permission denied` 时，只能下结论为”密码认证被拒绝”；不能直接解释为密码中的特殊字符或兼容性问题。
+7. 远端返回 `Permission denied` 时，密码方式只能下结论为”密码认证被拒绝”，免密方式只能下结论为”本机密钥认证被拒绝”（处理见下方”免密主机”）；不能直接解释为密码中的特殊字符或兼容性问题。
 8. `windows-msys` 下使用 `SSH_ASKPASS` 机制自动提供密码，保持纯非交互；若凭据错误，应直接失败。
+
+## 免密主机
+
+- 触发条件：用户明确说明该主机免密（已配置密钥登录）。用户没说就按密码方式处理，不要自行探测。
+- 用户只需提供地址和用户名。首次连接统一用带命令的 `--save` 试一次：`bash ./skills/remote/scripts/remote.sh --save "<地址>" "hostname" --user "<用户名>" --passwordless`（pwsh：`-Save -Address "<地址>" -Username "<用户名>" -Passwordless -Command "hostname"`）。不带命令的 `--save` 不做任何校验，不要用它试探能否连通。
+- 失败时把脚本给出的诊断告诉用户，按用户补充的信息更新记录后最多再试一次；不要自行更换用户、端口或别名重试。
+- 地址必须写 ssh 配置能命中的名字：密钥通常配在 `~/.ssh/config` 的 `Host <别名>` 段里，填 IP 不会走到那段配置。别名里配了非 22 端口时仍要通过 `--port` / `-Port` 单独提供。
+- 免密用的是入口所在环境自己的 ssh 配置：`windows-msys` 是 Git Bash 的 ssh（`C:\Users\<用户>\.ssh`），`linux-wsl` 是发行版内的 `~/.ssh`，两者不是同一份。
+- 免密主机同样只通过标准入口执行，不要裸跑 `ssh`；连接前后都不检查、不更新 bootstrap 状态。
 
 ## 按需继续加载
 
@@ -58,7 +68,7 @@ description: 当用户需要远程访问 Linux 服务器、复用本地保存的
 ## 输出要求
 
 - 先说明使用的是本地已保存记录，还是本轮新录入的信息
-- 连接失败时明确指出是地址、端口、用户名、密码还是环境问题待确认
+- 连接失败时明确指出是地址、端口、用户名、密码、密钥（含别名）还是环境问题待确认
 - 诊断类回答按”结论 / 证据 / 推断 / 下一步”输出
 - 不要在失败后依次试错不同的密码传递参数（仅适用于 Linux/macOS 下的 sshpass）
 - 不默认执行高风险命令；涉及写操作、重启、删除、停止服务时必须先征求用户确认

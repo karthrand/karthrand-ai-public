@@ -24,6 +24,7 @@ function Parse-InvocationArguments {
         Port          = $null
         Username      = $null
         Password      = $null
+        Passwordless   = $false
         Command       = $null
         Commands      = New-Object System.Collections.Generic.List[string]
         Passthrough   = $false
@@ -32,7 +33,7 @@ function Parse-InvocationArguments {
 
     $knownShortArgs = @(
         '-Save', '-Show', '-CheckBootstrap', '-Parallel', '-Verbose',
-        '-Address', '-Port', '-Username', '-Password',
+        '-Address', '-Port', '-Username', '-Password', '-Passwordless',
         '-Command', '-Commands'
     )
 
@@ -92,6 +93,9 @@ function Parse-InvocationArguments {
                     throw "参数 -Password 缺少值。"
                 }
                 $parsed.Password = [string]$RawArgs[$index]
+            }
+            '-Passwordless' {
+                $parsed.Passwordless = $true
             }
             '-Command' {
                 $index++
@@ -174,8 +178,9 @@ function Build-RemoteShArgs {
     }
 
     if ($ParsedArgs.Save) {
-        if ([string]::IsNullOrWhiteSpace($ParsedArgs.Username) -or [string]::IsNullOrWhiteSpace($ParsedArgs.Password)) {
-            throw "-Save 必须同时提供 -Username 和 -Password。"
+        # 密码或免密二选一由 remote.sh 校验，这里不重复
+        if ([string]::IsNullOrWhiteSpace($ParsedArgs.Username)) {
+            throw "-Save 必须提供 -Username。"
         }
         if ($ParsedArgs.Commands.Count -gt 0) {
             throw "-Save 不允许同时提供 -Commands。请使用 -Command 指定单条命令。"
@@ -225,6 +230,9 @@ function Build-RemoteShArgs {
     if (-not [string]::IsNullOrWhiteSpace($ParsedArgs.Password)) {
         $translated.Add("--password")
         $translated.Add($ParsedArgs.Password)
+    }
+    if ($ParsedArgs.Passwordless) {
+        $translated.Add("--passwordless")
     }
 
     if (-not $ParsedArgs.CheckBootstrap) {
